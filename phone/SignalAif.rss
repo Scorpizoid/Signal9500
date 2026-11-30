@@ -1,0 +1,20 @@
+// SignalAif.rss
+//
+// Builds Signal.aif (the "AIF" line in Signal.mmp): the caption and icon the
+// Desk shows. app_uid must match UID3 in Signal.mmp.
+
+#include <aiftool.rh>
+
+RESOURCE AIF_DATA
+	{
+	app_uid = 0x01000A1F;
+	num_icons = 2; // 64x50 + 25x20, each with its mask (see the AIF line in Signal.mmp)
+	caption_list =
+		{
+		CAPTION { code=ELangEnglish; caption="Signal"; },
+		CAPTION { code=ELangFinnish; caption="Signal"; }
+		};
+	hidden = KAppNotHidden;
+	embeddability = KAppNotEmbeddable;
+	newfile = KAppDoesNotSupportNewFile;
+	}

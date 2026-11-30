@@ -1,0 +1,6 @@
+// Bld.inf
+// Component description file for Signal - Signal messenger app for the Nokia 9500
+
+PRJ_MMPFILES
+
+Signal.mmp

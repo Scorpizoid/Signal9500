@@ -1,0 +1,14 @@
+# Your own setup: key, phone settings, message history, logs, Signal number
+bridge/signal.ini
+bridge/signal_key.txt
+bridge/*.db
+*.log
+account.txt
+# signal-cli and the Java runtime are downloaded separately (see README)
+tools/*
+!tools/signal-cli.bat
+# Build output
+*.sis
+*.SIS
+*.exe
+__pycache__/

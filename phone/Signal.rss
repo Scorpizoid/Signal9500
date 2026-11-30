@@ -1,0 +1,30 @@
+// Signal.rss
+// Resource file for Signal - Series 80 v2.0 (Nokia 9500)
+// Labels are ASCII here; SignalApp.cpp sets the ones with a/o umlauts at startup.
+
+NAME SIGN
+
+#include <eikon.rh>
+#include <eikcore.rsg>
+#include "Signal.hrh"
+
+RESOURCE RSS_SIGNATURE { }
+
+RESOURCE TBUF { buf = "Signal"; }
+
+RESOURCE EIK_APP_INFO
+    {
+    cba = r_signal_cba;
+    }
+
+RESOURCE CBA r_signal_cba
+    {
+    breadth = 80;
+    buttons =
+        {
+        CBA_BUTTON { id = ESignalCmdSend; txt = "Laheta"; },
+        CBA_BUTTON { id = ESignalCmdChats; txt = "Keskustelut"; },
+        CBA_BUTTON { id = ESignalCmdReconnect; txt = "Yhdista"; },
+        CBA_BUTTON { id = EEikCmdExit; txt = "Sulje"; }
+        };
+    }

@@ -1,0 +1,18 @@
+; Signal.pkg - SIS package for the Nokia 9500 / 9300 (Series 80 v2.0)
+;
+; Build first (on the VM, in \Signal\phone):  bldmake bldfiles, abld build armi urel
+; then, from this folder:  makesis Signal.pkg
+;
+; This .txt is the editable master. The real Signal.pkg is UTF-16LE + BOM + CRLF,
+; like the other projects. Regenerate after editing:
+;
+;     powershell -Command "[IO.File]::WriteAllText('Signal.pkg', ((Get-Content -Raw 'Signal.pkg.txt') -replace \"`r?`n\", \"`r`n\"), [Text.Encoding]::Unicode)"
+;
+; NOT included: signal.ini (made by "signal_bridge.py newkey"; holds the key).
+; Copy it to D:\Signal\signal.ini (memory card) or C:\Signal\signal.ini yourself.
+;
+#{"Signal"},(0x01000A1F),0,1,0
+;
+"\Symbian\7.0s\S80_DP2_0_SDK\epoc32\release\armi\urel\Signal.app" - "!:\System\Apps\Signal\Signal.app"
+"\Symbian\7.0s\S80_DP2_0_SDK\epoc32\data\z\system\apps\Signal\Signal.rsc" - "!:\System\Apps\Signal\Signal.rsc"
+"\Symbian\7.0s\S80_DP2_0_SDK\epoc32\data\z\system\apps\Signal\Signal.aif" - "!:\System\Apps\Signal\Signal.aif"

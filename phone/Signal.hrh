@@ -1,0 +1,8 @@
+// Signal.hrh - command ids shared by Signal.rss and the C++ code
+
+enum TSignalCommand
+    {
+    ESignalCmdSend = 0x6000,
+    ESignalCmdChats,
+    ESignalCmdReconnect
+    };

@@ -1,0 +1,35 @@
+// Signal.mmp
+// Series 80 v2.0 (Nokia 9500 / 9300) - Signal messenger app, via the bridge
+
+TARGET        Signal.app
+TARGETTYPE    app
+UID           0x100039CE 0x01000A1F
+TARGETPATH    \system\apps\Signal
+
+SOURCEPATH    .
+SOURCE        SignalApp.cpp
+SOURCE        SignalView.cpp
+SOURCE        SignalConn.cpp
+SOURCE        signalcrypto.c
+
+USERINCLUDE   .
+SYSTEMINCLUDE \epoc32\include
+
+RESOURCE      Signal.rss
+
+// Desk caption and icon (make_icon.py draws the bitmaps); c16 for an icon, 1 for its mask
+AIF           Signal.aif . SignalAif.rss c16,1 icon_64x50.bmp icon_64x50_mask.bmp icon_25x20.bmp icon_25x20_mask.bmp
+
+LIBRARY       euser.lib
+LIBRARY       apparc.lib
+LIBRARY       cone.lib
+LIBRARY       eikcore.lib
+LIBRARY       eikcoctl.lib
+LIBRARY       ws32.lib
+LIBRARY       gdi.lib
+LIBRARY       efsrv.lib
+LIBRARY       bafl.lib
+LIBRARY       esock.lib
+LIBRARY       insock.lib
+LIBRARY       charconv.lib
+LIBRARY       commdb.lib
