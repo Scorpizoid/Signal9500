@@ -12,3 +12,6 @@ tools/*
 *.SIS
 *.exe
 __pycache__/
+!tools/make_release.py
+# Release zips (published on GitHub)
+release/
