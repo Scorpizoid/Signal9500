@@ -52,6 +52,8 @@ Phone -> bridge
   HIST   <chat> <max>                  last <max> messages of a chat
   SEND   <chat> <ref> <text>           <ref> is the phone's own number
   READ   <chat>                        mark read (sends read receipts)
+  IMG    <photo> <maxw> <maxh>         a photo, shrunk to fit maxw x maxh pixels
+                                       (never enlarged, at most 1024 each way)
   PING
 
 Bridge -> phone
@@ -61,12 +63,29 @@ Bridge -> phone
                                         also pushed whenever a chat changes;
                                         <secs> = time of the last message in
                                         Unix seconds, for sorting the list
-  MSG   <chat> <id> <when> <dir> <sender> <text>
+  MSG   <chat> <id> <when> <dir> <sender> <text> <photos>
                                         dir is "i" (incoming) or "o" (outgoing);
                                         reply to HIST, oldest first
                                         (then "END HIST <chat>"),
-                                        also pushed for every new message
+                                        also pushed for every new message;
+                                        <photos> = the message's photo ids,
+                                        comma-separated ("12,13"), or empty.
+                                        The text still says "[kuva]" for each
   SENT  <ref> <id> <when>
   FAIL  <ref> <reason>
+  IMGINFO <photo> <w> <h> <bytes>      reply to IMG: a baseline JPEG follows
+  IMGDATA <photo> <offset> <base64>    9000 bytes of it per frame, in order
+                                        (then "END IMG <photo>")
+  IMGFAIL <photo> <reason>             no such photo, or it can't be read
   PONG
   ERR   <text>
+
+
+4. Photos
+---------
+The bridge keeps signal-cli's attachment id for every attachment and gives the
+photos small ids of their own. A photo is only sent when the phone asks with
+IMG, so they cost no data until opened. The bridge turns it upright (EXIF),
+puts transparent parts on white, shrinks it and sends it as a baseline JPEG
+(quality 60), which the 9500's own decoder reads: 20-30 KB for a photo the
+width of the screen. Older phones ignore the 8th MSG field.

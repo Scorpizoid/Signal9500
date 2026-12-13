@@ -13,5 +13,6 @@ tools/*
 *.exe
 __pycache__/
 !tools/make_release.py
+!tools/cppcheck.sh
 # Release zips (published on GitHub)
 release/

@@ -10,6 +10,7 @@ SOURCEPATH    .
 SOURCE        SignalApp.cpp
 SOURCE        SignalView.cpp
 SOURCE        SignalConn.cpp
+SOURCE        SignalImage.cpp
 SOURCE        signalcrypto.c
 
 USERINCLUDE   .
@@ -33,3 +34,5 @@ LIBRARY       esock.lib
 LIBRARY       insock.lib
 LIBRARY       charconv.lib
 LIBRARY       commdb.lib
+LIBRARY       fbscli.lib
+LIBRARY       imageconversion.lib

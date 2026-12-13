@@ -1,0 +1,20 @@
+[Unit]
+Description=Signal9500 bridge (signal-cli <-> Nokia 9500, TCP 7700)
+Wants=signal-cli.service
+After=signal-cli.service network-online.target
+
+[Service]
+User=_signal
+Group=_signal
+EnvironmentFile=/etc/signal9500.conf
+ExecStart=/usr/bin/python3 /opt/signal9500/bridge/signal_bridge.py --key /var/lib/signal9500/signal_key.txt run --account ${ACCOUNT} --db /var/lib/signal9500/signal.db --attachments /var/lib/signal9500/signal-cli/attachments
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/signal9500
+
+[Install]
+WantedBy=multi-user.target

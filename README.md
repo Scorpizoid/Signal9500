@@ -24,7 +24,8 @@ It works: the 9500 lists your chats, sends and receives messages. The user inter
 - **Conversation** on the right in IRC style, to fit the 9500's 200-pixel-high screen, and an edit line under it. Typing in the chat list opens the highlighted chat.
 - **Push:** the phone keeps one connection open to the bridge, so new messages arrive at once. A new message in another chat gives a beep and a note.
 - **Read receipts** go out when you open a chat, and messages you read on your main phone are marked read here too.
-- **Photos, voice messages and stickers** show as `[kuva]`, `[ääniviesti]` and `[tarra]`, reactions as `(reaktio <3)`. Edits and deletions update the message.
+- **Photos:** press Enter on an empty edit line to open the photos of the chat. The bridge sends each one only when you open it, shrunk to the screen's width (20–30 KB). Enter switches between full width and the whole photo, the arrows scroll and move to the next or previous photo, Esc goes back.
+- **Voice messages and stickers** show as `[ääniviesti]` and `[tarra]`, reactions as `(reaktio <3)`. Edits and deletions update the message.
 - **Emoji** become text: `:D`, `(y)`, `<3`, or a name like `[house building]`.
 - **Reconnects by itself** if the link drops (15 s, 30 s, 1 min, then every 2 min).
 
@@ -36,13 +37,15 @@ The phone and the bridge share a 32-byte key, made once by the bridge. Each conn
 
 | Path | What |
 |---|---|
-| `phone/` | The Series 80 v2.0 app (UID 0x01000A1F): `SignalView.cpp` (the UI), `SignalConn.cpp` (connection and frames), `SignalApp.cpp`, `signalcrypto.c` (ChaCha20-Poly1305 in C89), SDK project files, `make_icon.py` |
-| `bridge/signal_bridge.py` | The bridge: signal-cli JSON-RPC client, SQLite history, the phone protocol. Python 3.8+, standard library only |
+| `phone/` | The Series 80 v2.0 app (UID 0x01000A1F): `SignalView.cpp` (the UI and photo viewer), `SignalConn.cpp` (connection and frames), `SignalImage.cpp` (JPEG decoding), `SignalApp.cpp`, `signalcrypto.c` (ChaCha20-Poly1305 in C89), SDK project files, `make_icon.py` |
+| `bridge/signal_bridge.py` | The bridge: signal-cli JSON-RPC client, SQLite history, the phone protocol. Python 3.8+, standard library only, plus Pillow for photos |
 | `bridge/signalcrypto.py` | The same crypto in pure Python |
 | `bridge/link.py` | Links signal-cli to your account and shows the QR code |
 | `tests/` | RFC 8439 test vectors for both crypto versions, an end-to-end bridge test against a fake signal-cli, and `fake_phone.py`, a PC stand-in for the phone |
 | `tools/signal-cli.bat` | Runs signal-cli with a Java runtime unpacked next to it |
-| `start.bat` | Starts signal-cli and the bridge in their own windows |
+| `tools/cppcheck.sh` | Syntax-checks the phone app against the real SDK headers with the host g++ on Linux, before a build |
+| `start.bat` | Starts signal-cli and the bridge in their own windows (Windows) |
+| `server/` | `install.sh` and two systemd services, for running it all on a Linux server |
 | `PROTOCOL.txt` | The phone ↔ bridge protocol |
 
 ## Setting up
@@ -81,6 +84,19 @@ python bridge/signal_bridge.py run --account +358401234567
 
 Allow Python through the Windows firewall for incoming connections. A phone hotspot counts as a Public network, so tick Public too, or the phone hangs at "Yhdistetään…".
 
+`pip install pillow` lets the bridge send photos to the phone; without it they stay `[kuva]`.
+
+### Or on a Linux server
+
+A small always-on machine at home is the best place for the bridge. `server/install.sh` sets it up on Debian or Ubuntu as two systemd services run by their own user `_signal`, with the key, history and signal-cli's data in `/var/lib/signal9500`. Put the repo on the server, then add:
+
+- `dl/signal-cli-<version>.tar.gz`, the Java build from the signal-cli releases. The native build needs a newer CPU (x86-64-v3).
+- A Java 25 runtime for Linux in `dl/`, for example Temurin's `OpenJDK25U-jre_x64_linux_hotspot_*.tar.gz`.
+- `account.txt` with your number.
+- Optionally your existing `bridge/signal_key.txt` and `bridge/signal.db`, so the phone keeps its key and history.
+
+Then run `sudo server/install.sh`. It shows the QR code to link it, starts the services and turns them on at boot. Run it again with newer tarballs in `dl/` to update signal-cli; the link, key and history stay. Logs: `sudo journalctl -u signal-cli -u signal-bridge -f`.
+
 ### 3. The phone
 
 Build in `phone\` on a machine with the Series 80 v2.0 SDK:
@@ -108,6 +124,8 @@ The 9500 has to reach the bridge's address:
 | Enter | send |
 | Up / Down in a chat | scroll |
 | Esc, or Left in an empty edit line | back to the chat list |
+| Enter in an empty edit line | open the photos of the chat |
+| In a photo: Enter / Up, Down / Left, Right / Esc | whole photo or full width / scroll / previous, next photo / back |
 
 The buttons are **Lähetä** (send), **Keskustelut** (chats), **Yhdistä** (connect again, asks for the access point) and **Sulje** (close).
 

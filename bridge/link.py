@@ -5,6 +5,7 @@ until you've scanned it with Signal on your main phone
 (Settings > Linked devices > +).
 
   python link.py [--signal-cli path\to\signal-cli.bat] [--name "Nokia 9500"]
+                 [--config signal-cli's data folder]
 
 The QR code needs the qrcode package (pip install qrcode); without it the link
 is printed as text and any QR generator will do.
@@ -17,9 +18,11 @@ import sys
 ap = argparse.ArgumentParser()
 ap.add_argument('--signal-cli', default='signal-cli')
 ap.add_argument('--name', default='Nokia 9500')
+ap.add_argument('--config', help="signal-cli's data folder (default: its own)")
 args = ap.parse_args()
 
-proc = subprocess.Popen([args.signal_cli, 'link', '-n', args.name],
+cmd = [args.signal_cli] + (['--config', args.config] if args.config else [])
+proc = subprocess.Popen(cmd + ['link', '-n', args.name],
                         stdout=subprocess.PIPE, text=True, shell=sys.platform == 'win32')
 uri = proc.stdout.readline().strip()
 if not uri.startswith('sgnl://'):

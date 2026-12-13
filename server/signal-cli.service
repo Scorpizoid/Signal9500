@@ -1,0 +1,20 @@
+[Unit]
+Description=signal-cli daemon for the Signal9500 bridge
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=_signal
+Group=_signal
+EnvironmentFile=/etc/signal9500.conf
+ExecStart=/opt/signal9500/signal-cli.sh -a ${ACCOUNT} daemon --tcp 127.0.0.1:7583
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/signal9500
+
+[Install]
+WantedBy=multi-user.target

@@ -4,6 +4,8 @@ Runs everything in one process on localhost ports; no Signal account needed.
 """
 
 import asyncio
+import base64
+import io
 import json
 import os
 import sys
@@ -36,6 +38,7 @@ class FakeSignal:
     def __init__(self):
         self.calls = []
         self.clients = []
+        self.files = {}         # attachments only reachable over JSON-RPC
 
     async def handle(self, reader, writer):
         self.clients.append(writer)
@@ -52,6 +55,8 @@ class FakeSignal:
                 res = [{'id': GROUP, 'name': 'Perhe \U0001F3E0'}]
             elif m == 'send':
                 res = {'timestamp': 1761800000000, 'results': []}
+            elif m == 'getAttachment':
+                res = {'data': base64.b64encode(self.files[req['params']['id']]).decode()}
             else:
                 res = {}
             writer.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': res}).encode() + b'\n')
@@ -69,8 +74,11 @@ async def main():
     open(keyfile, 'w').write(PSK.hex())
     sig = FakeSignal()
     await asyncio.start_server(sig.handle, '127.0.0.1', SIG_PORT)
+    attdir = os.path.join(tmp, 'attachments')
+    os.mkdir(attdir)
     args = types.SimpleNamespace(key=keyfile, db=os.path.join(tmp, 'v.db'), account='+358409999999',
-                                 signal=('127.0.0.1', SIG_PORT), listen=('127.0.0.1', PHONE_PORT))
+                                 signal=('127.0.0.1', SIG_PORT), listen=('127.0.0.1', PHONE_PORT),
+                                 attachments=attdir)
     bridge = signal_bridge.Bridge(args)
     asyncio.ensure_future(bridge.run())
     await asyncio.sleep(0.5)
@@ -138,6 +146,55 @@ async def main():
                                               'remoteDelete': {'timestamp': 1761800002000}}}})
     lines = await p.until('CHAT')
     check('remote delete replaces text', lines[0][2] == mid and lines[0][6] == '[poistettu]', lines)
+
+    # Photos: a 4000x3000 camera JPEG turned upright by its EXIF tag, sitting in
+    # signal-cli's folder, and a transparent PNG that only JSON-RPC can give
+    from PIL import Image
+    cam = Image.new('RGB', (4000, 3000), (200, 30, 30))
+    exif = Image.Exif()
+    exif[0x0112] = 6        # rotate 90: the photo is really portrait
+    buf = io.BytesIO()
+    cam.save(buf, 'JPEG', quality=90, exif=exif)
+    open(os.path.join(attdir, 'cam1.jpg'), 'wb').write(buf.getvalue())
+    buf = io.BytesIO()
+    Image.new('RGBA', (300, 300), (0, 0, 255, 0)).save(buf, 'PNG')
+    sig.files['png2.png'] = buf.getvalue()
+    sig.push({'sourceUuid': ALICE, 'sourceName': 'Liisa', 'timestamp': 1761800004000,
+              'dataMessage': {'timestamp': 1761800004000, 'message': 'Kaksi kuvaa',
+                              'attachments': [{'id': 'cam1.jpg', 'contentType': 'image/jpeg'},
+                                              {'id': 'png2.png', 'contentType': 'image/png'},
+                                              {'id': 'v.mp4', 'contentType': 'video/mp4'}]}})
+    lines = await p.until('CHAT')
+    ids = lines[0][7].split(',') if len(lines[0]) > 7 else []
+    check('MSG lists the two photos, not the video', len(ids) == 2
+          and lines[0][6] == '[kuva] [kuva] [video] Kaksi kuvaa', lines[0])
+
+    async def fetch(att, w, h):
+        p.send('IMG', att, w, h)
+        lines = await p.until('END', 'IMG')
+        info = lines[0]
+        data = b''
+        for l in lines[1:-1]:
+            if l[0] != 'IMGDATA' or int(l[2]) != len(data):
+                return info, None, lines
+            data += base64.b64decode(l[3])
+        return info, data, lines
+
+    info, data, lines = await fetch(ids[0], 528, 600)
+    img = Image.open(io.BytesIO(data)) if data else None
+    check('photo shrunk upright to fit 528x600', info[0] == 'IMGINFO' and img is not None
+          and img.size == (450, 600) and info[2:4] == ['450', '600']
+          and int(info[4]) == len(data), info)
+    check('photo is a baseline JPEG in several frames', img.format == 'JPEG'
+          and not img.info.get('progressive') and len(lines) >= 3
+          and img.getpixel((225, 300))[0] > 150, (img.info, len(lines)))
+    info, data, lines = await fetch(ids[1], 528, 600)
+    img = Image.open(io.BytesIO(data)) if data else None
+    check('PNG over JSON-RPC, never enlarged, white behind transparency',
+          img is not None and img.size == (300, 300) and img.getpixel((10, 10))[2] > 240
+          and img.getpixel((10, 10))[0] > 240, info)
+    p.send('IMG', 9999, 528, 600)
+    check('unknown photo gives IMGFAIL', (await p.recv())[0] == 'IMGFAIL')
 
     p.send('PING')
     check('PONG', (await p.recv()) == ['PONG'])

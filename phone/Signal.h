@@ -15,6 +15,8 @@
 #include <commdbconnpref.h>
 
 class CEikEdwin;
+class CFbsBitmap;
+class CImageDecoder;
 
 const TUid KUidSignalApp = { 0x01000A1F };     // must match UID3 in Signal.mmp
 
@@ -124,9 +126,38 @@ private:
     RPointerArray<HBufC8> iQueue;
     };
 
+// Decodes one JPEG (a photo from the bridge) into a bitmap, in the background.
+class MImageObserver
+    {
+public:
+    virtual void ImageDecodedL(TInt aError) = 0;
+    };
+
+class CSignalImage : public CActive
+    {
+public:
+    CSignalImage(MImageObserver& aObserver);
+    ~CSignalImage();
+    void DecodeL(HBufC8* aJpeg);    // takes ownership; ImageDecodedL when done
+    CFbsBitmap* Bitmap() const { return iReady ? iBitmap : NULL; }
+    void Reset();
+private:
+    void RunL();
+    void DoCancel();
+    TInt RunError(TInt aError);
+private:
+    MImageObserver& iObserver;
+    HBufC8* iJpeg;          // the decoder reads it while it works
+    CImageDecoder* iDecoder;
+    CFbsBitmap* iBitmap;
+    TBool iReady;
+    };
+
 // ===========================================================================
 // Data shown by the view
 // ===========================================================================
+
+const TInt KMaxMsgImages = 8;
 
 struct TChatItem
     {
@@ -149,6 +180,8 @@ public:
     TBuf<20> iWhen;
     TBuf<48> iSender;
     HBufC* iText;
+    TInt iImages[KMaxMsgImages];    // the bridge's photo ids (MSG field 8)
+    TInt iImageCount;
     };
 
 struct TLayoutLine     // one wrapped line of the conversation
@@ -163,7 +196,7 @@ struct TLayoutLine     // one wrapped line of the conversation
 // The view: chat list on the left, conversation + edit line on the right
 // ===========================================================================
 
-class CSignalView : public CCoeControl, public MConnObserver
+class CSignalView : public CCoeControl, public MConnObserver, public MImageObserver
     {
 public:
     static CSignalView* NewL(const TRect& aRect);
@@ -178,6 +211,9 @@ public:
     // MConnObserver
     void ConnStateL(TConnState aState, TInt aError);
     void ConnLineL(const CDesCArray& aFields);
+
+    // MImageObserver
+    void ImageDecodedL(TInt aError);
 
 private:
     void ConstructL(const TRect& aRect);
@@ -203,6 +239,18 @@ private:
     TInt PrefixWidth(const CMsg& aMsg) const;
     TInt CurrentChatIndex() const;
 
+    // Photo viewer (Enter on an empty edit line)
+    TInt ImageToOpen() const;
+    TInt NextImage(TInt aId, TInt aStep) const;
+    void OpenImageL(TInt aId);
+    void RequestImageL();
+    void CloseImage();
+    void OnImageLineL(const CDesCArray& aF);
+    void ImageFailed(const TDesC& aWhy);
+    TKeyResponse ImageKeyL(TUint aCode);
+    void DrawImage(CWindowGc& aGc) const;
+    TInt ImageScrollMax() const;
+
 private:
     CEikEdwin* iEditor;
     CSignalConn* iConn;
@@ -219,6 +267,15 @@ private:
     TBuf<80> iStatus;
     TBool iConfigOk;
     TRect iListRect, iTitleRect, iMsgRect, iEditRect;
+
+    TBool iViewing;         // the photo viewer is up
+    TInt iImageId;          // photo being shown or loaded
+    TInt iImageLen;         // JPEG size from IMGINFO
+    HBufC8* iImageData;     // JPEG arriving in IMGDATA frames
+    CSignalImage* iImage;
+    TBool iImageFit;        // whole photo on screen / fill the width and scroll
+    TInt iImageScroll;      // pixels scrolled down
+    TBuf<80> iImageNote;    // progress or error
     };
 
 // ===========================================================================

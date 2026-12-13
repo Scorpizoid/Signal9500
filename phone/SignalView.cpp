@@ -5,12 +5,15 @@
 #include <eikenv.h>
 #include <eikedwin.h>
 #include <f32file.h>
+#include <fbs.h>
 
 #include "Signal.h"
 
 const TInt KListWidth = 180;
 const TInt KIndent = 14;           // continuation lines of a message
 const TInt KHistory = 40;          // messages fetched when a chat opens
+const TInt KImageStep = 50;        // pixels per Up/Down in the photo viewer
+const TInt KMaxImageBytes = 512 * 1024;
 
 #define KTitleBg TRgb(220, 226, 236)
 #define KSelBg TRgb(40, 70, 140)
@@ -30,6 +33,42 @@ static TInt ToInt(const TDesC& aDes)
     return v;
     }
 
+// Appends base64 text (IMGDATA) as bytes; KErrOverflow if it doesn't fit
+static TInt AppendBase64(const TDesC& aIn, TDes8& aOut)
+    {
+    TUint32 acc = 0;
+    TInt bits = 0;
+    for (TInt i = 0; i < aIn.Length(); i++)
+        {
+        TUint c = aIn[i];
+        TInt v;
+        if (c >= 'A' && c <= 'Z')
+            v = c - 'A';
+        else if (c >= 'a' && c <= 'z')
+            v = c - 'a' + 26;
+        else if (c >= '0' && c <= '9')
+            v = c - '0' + 52;
+        else if (c == '+')
+            v = 62;
+        else if (c == '/')
+            v = 63;
+        else if (c == '=')
+            break;
+        else
+            continue;
+        acc = (acc << 6) | (TUint32)v;
+        bits += 6;
+        if (bits >= 8)
+            {
+            bits -= 8;
+            if (aOut.Length() >= aOut.MaxLength())
+                return KErrOverflow;
+            aOut.Append((TUint8)(acc >> bits));
+            }
+        }
+    return KErrNone;
+    }
+
 // ===========================================================================
 // Construction and configuration
 // ===========================================================================
@@ -47,6 +86,7 @@ void CSignalView::ConstructL(const TRect& aRect)
     {
     CreateWindowL();
     iConn = CSignalConn::NewL(*this);
+    iImage = new(ELeave) CSignalImage(*this);
     iEditor = new(ELeave) CEikEdwin;
     iEditor->SetContainerWindowL(*this);
     iEditor->ConstructL(CEikEdwin::ENoAutoSelection | CEikEdwin::EJustAutoCurEnd, 0, 1000, 1);
@@ -62,6 +102,8 @@ void CSignalView::ConstructL(const TRect& aRect)
 CSignalView::~CSignalView()
     {
     delete iConn;
+    delete iImage;
+    delete iImageData;
     delete iEditor;
     iChats.Close();
     iMsgs.ResetAndDestroy();
@@ -170,6 +212,12 @@ void CSignalView::Draw(const TRect& /*aRect*/) const
     gc.SetPenStyle(CGraphicsContext::ENullPen);
     gc.DrawRect(Rect());
     gc.UseFont(CEikonEnv::Static()->NormalFont());
+    if (iViewing)
+        {
+        DrawImage(gc);
+        gc.DiscardFont();
+        return;
+        }
     DrawList(gc);
     DrawConversation(gc);
 
@@ -377,7 +425,7 @@ void CSignalView::WrapL(TInt aMsg, const TDesC& aText, TInt aFirstWidth, TInt aW
 TCoeInputCapabilities CSignalView::InputCapabilities() const
     {
     // Lets the FEP (Chr key character table etc.) talk to the edit line
-    if (iChatFocus)
+    if (iChatFocus && !iViewing)
         return iEditor->InputCapabilities();
     return TCoeInputCapabilities(TCoeInputCapabilities::ENone);
     }
@@ -387,6 +435,8 @@ TKeyResponse CSignalView::OfferKeyEventL(const TKeyEvent& aKeyEvent, TEventCode 
     if (aType != EEventKey)
         return EKeyWasNotConsumed;
     TUint code = aKeyEvent.iCode;
+    if (iViewing)
+        return ImageKeyL(code);
 
     if (!iChatFocus)
         {
@@ -426,7 +476,17 @@ TKeyResponse CSignalView::OfferKeyEventL(const TKeyEvent& aKeyEvent, TEventCode 
         SetChatFocus(EFalse);
         return EKeyWasConsumed;
     case EKeyEnter:
-        SendCurrentL();
+        if (iEditor->TextLength() == 0)
+            {
+            // Empty line: Enter opens the photos of this chat
+            TInt id = ImageToOpen();
+            if (id)
+                OpenImageL(id);
+            else
+                CEikonEnv::Static()->InfoMsg(_L("Ei kuvia t\xE4ss\xE4 keskustelussa"));
+            }
+        else
+            SendCurrentL();
         return EKeyWasConsumed;
     case EKeyUpArrow:
         iScroll++;
@@ -506,6 +566,8 @@ void CSignalView::SendCmdL(const TDesC& aCmd, TInt aNum1, TInt aNum2)
 
 void CSignalView::SendCurrentL()
     {
+    if (iViewing)
+        return;
     if (!iCurrent)
         {
         CEikonEnv::Static()->InfoMsg(_L("Valitse ensin keskustelu"));
@@ -558,7 +620,9 @@ void CSignalView::SendCurrentL()
 
 void CSignalView::ShowChatsL()
     {
-    if (iChatFocus)
+    if (iViewing)
+        CloseImage();
+    else if (iChatFocus)
         SetChatFocus(EFalse);
     else if (iChats.Count() == 0)
         CEikonEnv::Static()->InfoMsg(iConfigOk ? _L("Ei viel\xE4 keskusteluja") : TPtrC(iStatus));
@@ -627,6 +691,8 @@ void CSignalView::ConnStateL(TConnState aState, TInt aError)
             iLines.Reset();
             SendCmdL(_L("HIST"), iCurrent, KHistory);
             }
+        if (iViewing && !iImage->Bitmap() && !iImage->IsActive())
+            RequestImageL();    // the link dropped while the photo was loading
         break;
         }
     case EConnWaiting:
@@ -649,6 +715,9 @@ void CSignalView::ConnLineL(const CDesCArray& aF)
         OnSentL(aF, EFalse);
     else if (cmd == _L("FAIL"))
         OnSentL(aF, ETrue);
+    else if (cmd == _L("IMGINFO") || cmd == _L("IMGDATA") || cmd == _L("IMGFAIL")
+             || (cmd == _L("END") && aF.Count() > 2 && aF[1] == _L("IMG")))
+        OnImageLineL(aF);
     else if (cmd == _L("END") && aF.Count() > 1)
         {
         if (aF[1] == _L("CHATS"))
@@ -763,6 +832,21 @@ void CSignalView::OnMsgL(const CDesCArray& aF)
         }
     msg->iWhen = aF[3].Left(msg->iWhen.MaxLength());
     msg->iSender = aF[5].Left(msg->iSender.MaxLength());
+    msg->iImageCount = 0;       // MSG field 8: photo ids, "12,13"
+    if (aF.Count() > 7)
+        {
+        TLex lex(aF[7]);
+        while (!lex.Eos() && msg->iImageCount < KMaxMsgImages)
+            {
+            TInt v = 0;
+            if (lex.Val(v) != KErrNone)
+                break;
+            msg->iImages[msg->iImageCount++] = v;
+            if (lex.Peek() != ',')
+                break;
+            lex.Inc();
+            }
+        }
     if (!out && !iForeground)
         Notify(chat, *text);
     Relayout();
@@ -815,4 +899,305 @@ void CSignalView::Notify(TInt aChat, const TDesC& aText)
             info[i] = ' ';
     CEikonEnv::Static()->InfoMsg(info);
     CEikonEnv::Beep();
+    }
+
+// ===========================================================================
+// Photo viewer: Enter on an empty edit line opens the photos of the chat.
+// The bridge sends each one as a small JPEG that fits the screen's width.
+// ===========================================================================
+
+// The first photo of the newest message on screen with photos, else of the newest anywhere
+TInt CSignalView::ImageToOpen() const
+    {
+    const TInt visible = iMsgRect.Height() / (CEikonEnv::Static()->NormalFont()->HeightInPixels() + 2);
+    TInt last = iLines.Count() - 1 - iScroll;
+    TInt i;
+    for (i = last; i >= 0 && i > last - visible; i--)
+        {
+        const CMsg& m = *iMsgs[iLines[i].iMsg];
+        if (m.iImageCount > 0)
+            return m.iImages[0];
+        }
+    for (i = iMsgs.Count() - 1; i >= 0; i--)
+        if (iMsgs[i]->iImageCount > 0)
+            return iMsgs[i]->iImages[0];
+    return 0;
+    }
+
+// The photo before (aStep -1) or after (+1) aId in this chat, 0 if none
+TInt CSignalView::NextImage(TInt aId, TInt aStep) const
+    {
+    TInt prev = 0;
+    TBool found = EFalse;
+    for (TInt i = 0; i < iMsgs.Count(); i++)
+        {
+        const CMsg& m = *iMsgs[i];
+        for (TInt k = 0; k < m.iImageCount; k++)
+            {
+            if (found)
+                return m.iImages[k];        // the one after
+            if (m.iImages[k] == aId)
+                {
+                if (aStep < 0)
+                    return prev;
+                found = ETrue;
+                }
+            prev = m.iImages[k];
+            }
+        }
+    return 0;
+    }
+
+void CSignalView::OpenImageL(TInt aId)
+    {
+    iImage->Reset();
+    delete iImageData;
+    iImageData = NULL;
+    iViewing = ETrue;
+    iImageId = aId;
+    iImageFit = EFalse;
+    iImageScroll = 0;
+    iEditor->SetFocus(EFalse);
+    iEditor->MakeVisible(EFalse);
+    RequestImageL();
+    DrawNow();
+    }
+
+// IMG <id> <max width> <max height>: as wide as the screen, up to three screens tall
+void CSignalView::RequestImageL()
+    {
+    if (iConn->State() != EConnOnline)
+        {
+        iImageNote = _L("Ei yhteytt\xE4 siltaan");
+        return;
+        }
+    TBuf<48> line(_L("IMG"));
+    TBuf<12> num;
+    num.Num(iImageId);
+    CSignalConn::AppendField(line, num);
+    num.Num(Rect().Width());
+    CSignalConn::AppendField(line, num);
+    num.Num(Rect().Height() * 3);
+    CSignalConn::AppendField(line, num);
+    iConn->SendL(line);
+    iImageNote = _L("Ladataan kuvaa...");
+    }
+
+void CSignalView::CloseImage()
+    {
+    iImage->Reset();
+    delete iImageData;
+    iImageData = NULL;
+    iViewing = EFalse;
+    iImageId = 0;
+    iEditor->MakeVisible(ETrue);
+    iEditor->SetFocus(iChatFocus);
+    DrawNow();
+    }
+
+void CSignalView::ImageFailed(const TDesC& aWhy)
+    {
+    delete iImageData;
+    iImageData = NULL;
+    iImageNote = _L("Kuva ei aukea: ");
+    iImageNote.Append(aWhy.Left(iImageNote.MaxLength() - iImageNote.Length()));
+    DrawDeferred();
+    }
+
+// IMGINFO <id> <w> <h> <bytes> / IMGDATA <id> <offset> <base64> / END IMG <id> / IMGFAIL <id> <why>
+void CSignalView::OnImageLineL(const CDesCArray& aF)
+    {
+    TPtrC cmd = aF[0];
+    TBool end = cmd == _L("END");
+    if (aF.Count() < 2 || !iViewing || ToInt(aF[end ? 2 : 1]) != iImageId)
+        return;     // an answer to a photo we've already left
+    if (cmd == _L("IMGFAIL"))
+        {
+        ImageFailed(aF.Count() > 2 ? aF[2] : TPtrC(_L("?")));
+        return;
+        }
+    if (cmd == _L("IMGINFO"))
+        {
+        iImageLen = aF.Count() > 4 ? ToInt(aF[4]) : 0;
+        delete iImageData;
+        iImageData = NULL;
+        if (iImageLen <= 0 || iImageLen > KMaxImageBytes)
+            {
+            ImageFailed(_L("liian iso"));
+            return;
+            }
+        iImageData = HBufC8::NewL(iImageLen);
+        }
+    else if (cmd == _L("IMGDATA"))
+        {
+        if (!iImageData || aF.Count() < 4)
+            return;
+        TPtr8 data = iImageData->Des();
+        if (ToInt(aF[2]) != data.Length() || AppendBase64(aF[3], data) != KErrNone)
+            {
+            ImageFailed(_L("tiedot sekaisin"));
+            return;
+            }
+        }
+    else if (end)
+        {
+        if (!iImageData || iImageData->Length() != iImageLen)
+            {
+            ImageFailed(_L("kesken"));
+            return;
+            }
+        HBufC8* jpeg = iImageData;
+        iImageData = NULL;
+        iImageNote = _L("Avataan kuvaa...");
+        TRAPD(err, iImage->DecodeL(jpeg));     // owns jpeg from here on
+        if (err != KErrNone)
+            {
+            TBuf<16> code;
+            code.Num(err);
+            ImageFailed(code);
+            return;
+            }
+        DrawDeferred();
+        return;
+        }
+    if (iImageData)
+        iImageNote.Format(_L("Ladataan kuvaa... %d / %d kt"),
+            iImageData->Length() / 1024, (iImageLen + 1023) / 1024);
+    DrawDeferred();
+    }
+
+void CSignalView::ImageDecodedL(TInt aError)
+    {
+    if (aError != KErrNone)
+        {
+        TBuf<16> code;
+        code.Num(aError);
+        ImageFailed(code);
+        return;
+        }
+    iImageNote.Zero();
+    DrawDeferred();
+    }
+
+TInt CSignalView::ImageScrollMax() const
+    {
+    CFbsBitmap* bmp = iImage->Bitmap();
+    if (!bmp || iImageFit)
+        return 0;
+    return Max(0, bmp->SizeInPixels().iHeight - Rect().Height());
+    }
+
+TKeyResponse CSignalView::ImageKeyL(TUint aCode)
+    {
+    switch (aCode)
+        {
+    case EKeyEscape:
+    case EKeyBackspace:
+        CloseImage();
+        break;
+    case EKeyEnter:
+        iImageFit = !iImageFit;     // whole photo <-> full width
+        iImageScroll = 0;
+        DrawNow();
+        break;
+    case EKeyUpArrow:
+        iImageScroll = Max(0, iImageScroll - KImageStep);
+        DrawNow();
+        break;
+    case EKeyDownArrow:
+        iImageScroll = Min(ImageScrollMax(), iImageScroll + KImageStep);
+        DrawNow();
+        break;
+    case EKeyLeftArrow:
+    case EKeyRightArrow:
+        {
+        TInt id = NextImage(iImageId, aCode == EKeyLeftArrow ? -1 : 1);
+        if (id)
+            OpenImageL(id);
+        else
+            CEikonEnv::Static()->InfoMsg(aCode == EKeyLeftArrow ?
+                _L("Ensimm\xE4inen kuva") : _L("Viimeinen kuva"));
+        break;
+        }
+    default:
+        break;
+        }
+    return EKeyWasConsumed;
+    }
+
+void CSignalView::DrawImage(CWindowGc& aGc) const
+    {
+    const CFont* font = CEikonEnv::Static()->NormalFont();
+    const TInt ascent = font->AscentInPixels();
+    const TRect r = Rect();
+    aGc.SetPenStyle(CGraphicsContext::ENullPen);
+    aGc.SetBrushStyle(CGraphicsContext::ESolidBrush);
+    aGc.SetBrushColor(KRgbBlack);
+    aGc.DrawRect(r);
+    aGc.SetBrushStyle(CGraphicsContext::ENullBrush);
+
+    CFbsBitmap* bmp = iImage->Bitmap();
+    if (!bmp)
+        {
+        aGc.SetPenStyle(CGraphicsContext::ESolidPen);
+        aGc.SetPenColor(KRgbWhite);
+        TInt w = font->TextWidthInPixels(iImageNote);
+        aGc.DrawText(iImageNote, TPoint(r.iTl.iX + (r.Width() - w) / 2, r.Center().iY));
+        return;
+        }
+
+    TSize size = bmp->SizeInPixels();
+    if (iImageFit)
+        {
+        // Whole photo: shrink to fit (never enlarge), centred
+        TInt w = size.iWidth, h = size.iHeight;
+        if (w > r.Width())
+            {
+            h = h * r.Width() / w;
+            w = r.Width();
+            }
+        if (h > r.Height())
+            {
+            w = w * r.Height() / h;
+            h = r.Height();
+            }
+        TRect dest(TPoint(r.iTl.iX + (r.Width() - w) / 2, r.iTl.iY + (r.Height() - h) / 2), TSize(w, h));
+        aGc.DrawBitmap(dest, bmp);
+        }
+    else
+        {
+        TInt x = r.iTl.iX + (r.Width() - size.iWidth) / 2;
+        TInt y = size.iHeight < r.Height() ? r.iTl.iY + (r.Height() - size.iHeight) / 2
+                                           : r.iTl.iY - iImageScroll;
+        aGc.BitBlt(TPoint(x, y), bmp);
+        }
+
+    // Bottom bar: which photo, and the keys
+    TInt pos = 0, count = 0;
+    for (TInt i = 0; i < iMsgs.Count(); i++)
+        for (TInt k = 0; k < iMsgs[i]->iImageCount; k++)
+            {
+            count++;
+            if (iMsgs[i]->iImages[k] == iImageId)
+                pos = count;
+            }
+    TPtrC mode(iImageFit ? _L("t\xE4ysi leveys") : _L("koko kuva"));
+    TBuf<100> bar;
+    bar.Format(_L("Kuva %d/%d   Enter: %S   Nuolet: selaa   Esc: takaisin"), pos, count, &mode);
+    TInt barH = font->HeightInPixels() + 4;
+    TRect barRect(r.iTl.iX, r.iBr.iY - barH, r.iBr.iX, r.iBr.iY);
+    aGc.SetPenStyle(CGraphicsContext::ENullPen);
+    aGc.SetBrushStyle(CGraphicsContext::ESolidBrush);
+    aGc.SetBrushColor(KTitleBg);
+    aGc.DrawRect(barRect);
+    aGc.SetBrushStyle(CGraphicsContext::ENullBrush);
+    aGc.SetPenStyle(CGraphicsContext::ESolidPen);
+    aGc.SetPenColor(KRgbBlack);
+    aGc.DrawText(bar.Left(font->TextCount(bar, barRect.Width() - 8)),
+        TPoint(barRect.iTl.iX + 4, barRect.iTl.iY + 2 + ascent));
+    if (iImageNote.Length() > 0)
+        {
+        aGc.SetPenColor(KUnread);
+        aGc.DrawText(iImageNote, TPoint(r.iTl.iX + 4, r.iTl.iY + 2 + ascent));
+        }
     }

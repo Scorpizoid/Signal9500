@@ -6,12 +6,15 @@ serves the phone over the encrypted protocol in ../PROTOCOL.txt.
   python signal_bridge.py newkey --host 192.168.1.10   (once: key + signal.ini)
   python signal_bridge.py run                           (the bridge itself)
 
-Needs only the Python standard library (3.8+).
+Needs only the Python standard library (3.8+). Sending photos to the phone
+also needs Pillow (pip install pillow, or apt install python3-pil).
 """
 
 import argparse
 import asyncio
+import base64
 import datetime
+import io
 import json
 import os
 import secrets
@@ -26,6 +29,9 @@ PROTO = 1
 MAX_PAYLOAD = 16000
 TO_BRIDGE, TO_PHONE = 0, 1
 PHONE_IDLE_TIMEOUT = 300
+IMG_CHUNK = 9000            # raw bytes per IMGDATA frame (12000 in base64)
+IMG_QUALITY = 60
+IMG_MAX_SIDE = 1024
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -125,6 +131,9 @@ class Store:
                 seen INTEGER DEFAULT 0);
             CREATE INDEX IF NOT EXISTS msgs_chat ON msgs(chat, ts);
             CREATE INDEX IF NOT EXISTS msgs_sig ON msgs(sig_ts);
+            CREATE TABLE IF NOT EXISTS atts(
+                id INTEGER PRIMARY KEY, msg INTEGER, sig_id TEXT, ctype TEXT);
+            CREATE INDEX IF NOT EXISTS atts_msg ON atts(msg);
         ''')
         self.db.commit()
 
@@ -152,6 +161,21 @@ class Store:
         self.db.execute('UPDATE chats SET last_ts=MAX(last_ts, ?) WHERE id=?', (ts, chat))
         self.db.commit()
         return cur.lastrowid
+
+    def add_att(self, msg_id, sig_id, ctype):
+        self.db.execute('INSERT INTO atts(msg, sig_id, ctype) VALUES(?,?,?)', (msg_id, sig_id, ctype))
+        self.db.commit()
+
+    def images(self, msg_id):
+        """Ids of a message's photos, for the MSG line."""
+        return [r[0] for r in self.db.execute(
+            "SELECT id FROM atts WHERE msg=? AND ctype LIKE 'image/%' ORDER BY id", (msg_id,))]
+
+    def att(self, att_id):
+        """(signal-cli attachment id, chat kind, chat key) of a photo, or None."""
+        return self.db.execute(
+            'SELECT a.sig_id, c.kind, c.key FROM atts a JOIN msgs m ON m.id = a.msg'
+            ' JOIN chats c ON c.id = m.chat WHERE a.id=?', (att_id,)).fetchone()
 
     def find(self, sig_ts, sender_key=None):
         q = 'SELECT id, chat FROM msgs WHERE sig_ts=?'
@@ -367,6 +391,8 @@ class PhoneSession:
             await b.send_text(self, int(f[1]), f[2], f[3])
         elif cmd == 'READ' and len(f) >= 2:
             await b.mark_read(int(f[1]))
+        elif cmd == 'IMG' and len(f) >= 4:
+            await b.send_image(self, int(f[1]), int(f[2]), int(f[3]))
         else:
             self.send('ERR', 'tuntematon komento ' + cmd)
 
@@ -426,7 +452,8 @@ class Bridge:
 
     def msg_fields(self, row):
         mid, chat, ts, out, sender, text = row
-        return ('MSG', chat, mid, when(ts), 'o' if out else 'i', sender, text)
+        images = ','.join(str(i) for i in self.store.images(mid))
+        return ('MSG', chat, mid, when(ts), 'o' if out else 'i', sender, text, images)
 
     def push_msg(self, mid):
         row = self.store.msg(mid)
@@ -482,7 +509,7 @@ class Bridge:
                 self.push_msg(row[0])
             return
 
-        parts = []
+        parts, atts = [], []
         reaction = dm.get('reaction')
         if reaction:
             if reaction.get('isRemove'):
@@ -490,6 +517,8 @@ class Bridge:
             parts.append('(reaktio %s)' % phone_text(reaction.get('emoji', '')))
         for a in dm.get('attachments') or []:
             ct = a.get('contentType') or ''
+            if a.get('id'):
+                atts.append((a['id'], ct))
             if ct.startswith('image/'):
                 parts.append('[kuva]')
             elif ct.startswith('audio/'):
@@ -507,6 +536,8 @@ class Bridge:
 
         ts = sig_ts or int(time.time() * 1000)
         mid = self.store.add(chat, ts, 1 if out else 0, sender, sender_key, ' '.join(parts), sig_ts)
+        for sig_id, ct in atts:
+            self.store.add_att(mid, sig_id, ct)
         log('%s %s: %s' % ('->' if out else '<-', self.store.chat_row(chat)[3], ' '.join(parts)[:60]))
         self.push_msg(mid)
 
@@ -541,6 +572,45 @@ class Bridge:
         self.push_msg(mid)
         phone.send('SENT', ref, mid, when(sig_ts))
 
+    async def send_image(self, phone, att, maxw, maxh):
+        """IMG: the photo shrunk to fit maxw x maxh, as a baseline JPEG in IMGDATA chunks."""
+        row = self.store.att(att)
+        if not row:
+            phone.send('IMGFAIL', att, 'kuvaa ei l\u00f6ydy')
+            return
+        try:
+            data = await self.attachment_bytes(*row)
+            jpeg, w, h = await asyncio.get_running_loop().run_in_executor(
+                None, shrink_image, data, maxw, maxh)
+        except Exception as e:
+            log('photo %d failed: %r' % (att, e))
+            phone.send('IMGFAIL', att, phone_text(str(e) or e.__class__.__name__)[:100])
+            return
+        log('photo %d: %dx%d, %d bytes' % (att, w, h, len(jpeg)))
+        phone.send('IMGINFO', att, w, h, len(jpeg))
+        for off in range(0, len(jpeg), IMG_CHUNK):
+            phone.send('IMGDATA', att, off, base64.b64encode(jpeg[off:off + IMG_CHUNK]).decode())
+            await phone.writer.drain()
+        phone.send('END', 'IMG', att)
+
+    async def attachment_bytes(self, sig_id, kind, key):
+        """The original file: from signal-cli's attachment folder, or over JSON-RPC."""
+        path = os.path.join(self.args.attachments, os.path.basename(sig_id))
+        if os.path.isfile(path):
+            with open(path, 'rb') as f:
+                return f.read()
+        params = {'id': sig_id}
+        if kind == 'g':
+            params['groupId'] = key
+        else:
+            params['recipient'] = key
+        res = await self.signal.call('getAttachment', params)
+        if isinstance(res, dict):
+            res = res.get('data')
+        if not res:
+            raise RuntimeError('liite puuttuu')
+        return base64.b64decode(res)
+
     async def mark_read(self, chat):
         receipts = self.store.mark_seen(chat)
         self.push_chat(chat)
@@ -561,6 +631,30 @@ class Bridge:
         asyncio.ensure_future(self.signal.run())
         async with server:
             await server.serve_forever()
+
+
+def shrink_image(data, maxw, maxh):
+    """Any photo -> (baseline JPEG bytes, width, height) within maxw x maxh, never enlarged."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        raise RuntimeError('sillalta puuttuu Pillow (python3-pil)')
+    maxw = max(16, min(int(maxw), IMG_MAX_SIDE))
+    maxh = max(16, min(int(maxh), IMG_MAX_SIDE))
+    img = Image.open(io.BytesIO(data))
+    img = ImageOps.exif_transpose(img)
+    if img.mode != 'RGB':
+        if 'A' in img.getbands() or img.mode == 'P':
+            img = img.convert('RGBA')
+            back = Image.new('RGB', img.size, (255, 255, 255))
+            back.paste(img, mask=img.getchannel('A'))
+            img = back
+        else:
+            img = img.convert('RGB')
+    img.thumbnail((maxw, maxh), Image.LANCZOS)
+    out = io.BytesIO()
+    img.save(out, 'JPEG', quality=IMG_QUALITY, optimize=True, progressive=False)
+    return out.getvalue(), img.width, img.height
 
 
 def contact_name(c):
@@ -616,6 +710,8 @@ def main():
     r.add_argument('--listen', default='0.0.0.0:7700', help='address the phone connects to')
     r.add_argument('--db', default=os.path.join(HERE, 'signal.db'))
     r.add_argument('--account', default='', help='your number, shown on the phone')
+    r.add_argument('--attachments', default=os.path.expanduser('~/.local/share/signal-cli/attachments'),
+                   help="signal-cli's attachment folder (photos are fetched over JSON-RPC if not found)")
     k = sub.add_parser('newkey', help='make a new key and signal.ini for the phone')
     k.add_argument('--host', required=True, help="this machine's address as the phone sees it")
     k.add_argument('--port', type=int, default=7700)
